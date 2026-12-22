@@ -137,6 +137,34 @@ describe('<TimedText>', () => {
   });
 });
 
+describe('<TimedText> with a host that is not careful', () => {
+  it('leaves a link in a line alone', async () => {
+    const audio = fakeAudio();
+    mount(<TimedText cues={cues} port={audio} renderCue={(c) => <a href="#x">{c.text}</a>} />);
+    const link = lines()[1].querySelector('a')!;
+    await act(async () => {
+      link.click();
+      link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(audio.currentTime).toBe(0);
+    expect(audio.play).not.toHaveBeenCalled();
+  });
+
+  it('keeps a play held for its seek when the cues array is re-made', async () => {
+    const audio = Object.assign(fakeAudio(), { ended: true, seeking: true });
+    const render = () => <StrictMode><TimedText cues={cues.map((c) => ({ ...c }))} port={audio} /></StrictMode>;
+    mount(render().props.children);
+    await act(async () => lines()[1].click());
+    expect(audio.play).not.toHaveBeenCalled();
+    act(() => root!.render(render()));
+    await act(async () => {
+      audio.seeking = false;
+      audio.dispatchEvent(new Event('seeked'));
+    });
+    expect(audio.play).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('hooks', () => {
   it('useMediaState follows the player', () => {
     const audio = fakeAudio();

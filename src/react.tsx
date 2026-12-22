@@ -3,8 +3,8 @@
  * the headless parts. Only React is needed here; the player and the sleep timer are passed in.
  *
  * `<TimedText>` renders unstyled markup with `data-*` hooks: style the current line with
- * `[data-on="true"]`. Keep `cues` and `renderCue` stable between renders (state, `useMemo`,
- * module constant): a new `cues` array restarts the timed text.
+ * `[data-on="true"]`. Keep `port` stable between renders (a new one restarts the timed text), and
+ * `cues` and `renderCue` too if lines are many (each new one redraws them).
  */
 import {
   memo,
@@ -27,15 +27,20 @@ import {
   type TimedTextState,
 } from './timed-text.js';
 import type { SleepState, SleepTimer } from './sleep.js';
-import type { MediaPlayer, MediaState } from './transport.js';
+import type { MediaState } from './transport.js';
+
+/** What `useMediaState` needs of a player: `createMediaPlayer`'s is one. */
+export interface PlayerStore {
+  store: { getState(): MediaState; subscribe(listener: () => void): () => void };
+}
 
 /** A selected part of a player's state. Select a primitive or a stored object, not a new one. */
-export function useMediaState<T>(player: MediaPlayer, select: (state: MediaState) => T): T {
+export function useMediaState<T>(player: PlayerStore, select: (state: MediaState) => T): T {
   const snapshot = () => select(player.store.getState());
   return useSyncExternalStore(player.store.subscribe, snapshot, snapshot);
 }
 
-/** A selected part of a sleep timer's state (the whole state by default). */
+/** A selected part of a sleep timer's state (the whole state by default): not a new object each call. */
 export function useSleepState<T = SleepState>(timer: SleepTimer, select?: (state: SleepState) => T): T {
   const subscribe = useCallback((changed: () => void) => timer.subscribe(changed), [timer]);
   const snapshot = () => (select ? select(timer.get()) : (timer.get() as unknown as T));
@@ -46,7 +51,8 @@ type Listenable = Partial<Pick<EventTarget, 'addEventListener' | 'removeEventLis
 
 /**
  * Calls `tick` as the port's position moves: on its media events and, while it plays, on each
- * frame (for word times). A port without events (a wall clock) is read on every frame.
+ * frame (for word times). A port with `addEventListener` must send `play`, `timeupdate` and
+ * `seeked`, as a media element does; one without (a wall clock) is read on every frame.
  */
 function watchPort(port: TimedTextPort, tick: () => void): () => void {
   const events = port as unknown as Listenable;
@@ -85,16 +91,18 @@ export interface UseTimedText {
   tapCue: (index: number) => void;
 }
 
-/** `createTimedText` as a hook, kept up to date from the port while mounted. */
+/** `createTimedText` as a hook, kept up to date from the port while mounted. See `watchPort`'s events. */
 export function useTimedText(cues: readonly CueLike[], port: TimedTextPort, options: TimedTextOptions = {}): UseTimedText {
   const { playOnTap, gaps, epsilonS, follow, play } = options;
   const [state, setState] = useState<TimedTextState>(NOTHING);
   const controller = useRef<TimedTextController | null>(null);
   const playRef = useRef(play);
   playRef.current = play;
+  const cuesRef = useRef(cues);
+  cuesRef.current = cues;
 
   useEffect(() => {
-    const text = createTimedText(cues, port, {
+    const text = createTimedText(() => cuesRef.current, port, {
       playOnTap,
       gaps,
       epsilonS,
@@ -114,7 +122,9 @@ export function useTimedText(cues: readonly CueLike[], port: TimedTextPort, opti
       text.dispose();
       controller.current = null;
     };
-  }, [cues, port, playOnTap, gaps, epsilonS, follow]);
+  }, [port, playOnTap, gaps, epsilonS, follow]);
+
+  useEffect(() => controller.current?.tick(), [cues]);
 
   const tapCue = useCallback((index: number) => controller.current?.tapCue(index), []);
   return { state, tapCue };
@@ -138,11 +148,15 @@ export interface TimedTextProps<C extends CueLike = CueLike> extends Omit<TimedT
   anchor?: number;
   /** The "Back to now" button's content; `null` for none. */
   backToNow?: ReactNode;
+  /** Over its default place: bottom centre of the list. `[data-back-to-now]` selects it. */
+  backToNowStyle?: CSSProperties;
   className?: string;
   listClassName?: string;
   listStyle?: CSSProperties;
   'aria-label'?: string;
 }
+
+const INTERACTIVE = 'a[href],button,input,select,textarea,label,summary,[role="button"],[role="link"]';
 
 interface LineProps<C extends CueLike> {
   cue: C;
@@ -163,9 +177,12 @@ function LineView<C extends CueLike>({ cue, index, current, word, render, onTap,
       aria-current={current || undefined}
       role="button"
       tabIndex={0}
-      onClick={() => onTap(index)}
+      onClick={(e) => {
+        // A link or button that `renderCue` put in the line does its own thing.
+        if ((e.target as Element).closest(INTERACTIVE) === e.currentTarget) onTap(index);
+      }}
       onKeyDown={(e) => {
-        if (e.key !== 'Enter' && e.key !== ' ') return;
+        if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
         e.preventDefault();
         onTap(index);
       }}
@@ -187,6 +204,7 @@ export function TimedText<C extends CueLike = CueLike>(props: TimedTextProps<C>)
     resumeAfterMs = null,
     anchor = 0.5,
     backToNow = 'Back to now',
+    backToNowStyle,
     className,
     listClassName,
     listStyle,
@@ -209,13 +227,18 @@ export function TimedText<C extends CueLike = CueLike>(props: TimedTextProps<C>)
     return () => {
       view.current?.detach();
       view.current = null;
-      follow.dispose();
     };
   }, [follow, anchor]);
 
+  // Apart from the above: it cancels a planned return, which a new `anchor` must not.
+  useEffect(() => () => follow.dispose(), [follow]);
+
+  const lastLit = useRef(-1);
+  if (state.cue >= 0) lastLit.current = state.cue;
   useEffect(() => {
-    view.current?.bring(lines.current[state.cue]);
-  }, [state.cue, following, cues]);
+    // Between cues (`gaps`) "Back to now" still has somewhere to go: the last line lit.
+    view.current?.bring(lines.current[lastLit.current]);
+  }, [state.cue, following, anchor, cues]);
 
   const setRef = useCallback((i: number, el: HTMLElement | null) => {
     lines.current[i] = el;
@@ -244,7 +267,12 @@ export function TimedText<C extends CueLike = CueLike>(props: TimedTextProps<C>)
         ))}
       </div>
       {!following && backToNow !== null && (
-        <button type="button" data-back-to-now="" onClick={follow.resume}>
+        <button
+          type="button"
+          data-back-to-now=""
+          onClick={follow.resume}
+          style={{ position: 'absolute', bottom: 8, left: '50%', transform: 'translateX(-50%)', ...backToNowStyle }}
+        >
           {backToNow}
         </button>
       )}
