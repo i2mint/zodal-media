@@ -21,9 +21,21 @@ describe('sniffAudio', () => {
     ['\xff\xfb\x90', 'mp3'],
     ['\xff\xf1\x50', 'aac'],
     ['caff', 'caf'],
+    ['RF64\0\0\0\0WAVE', 'wav'],
+    ['\x30\x26\xb2\x75', 'wma'],
+    ['.snd', 'au'],
+    ['\x02#!SILK_V3', 'silk'],
+    ['#!AMR-WB\n', 'awb'],
+    ['\x1a\x45\xdf\xa3\x42\x82\x88matroska', 'mka'],
+    ['ID3\x04\0\0\0\0\0\x02xx\xff\xf1\x50', 'aac'],
     ['FORM\0\0\0\0AIFF', 'aiff'],
   ])('reads %j as %s', (head, ext) => {
     expect(sniffAudio(bytes(head))).toMatchObject({ ext });
+  });
+
+  it('does not take UTF-16 text or a lone sync byte pattern for MP3', () => {
+    expect(sniffAudio(bytes('\xff\xfeh\0i\0'))).toBeNull();
+    expect(sniffAudio(bytes('\xff\xfb\xf0'))).toBeNull();
   });
 
   it('knows a picture in the same containers, and says nothing of the unknown', () => {
@@ -56,6 +68,18 @@ describe('describeAudio', () => {
     await expect(describeAudio(f, never)).rejects.toThrow(NotAudioError);
   });
 
+  it('finds an MP3 that starts with junk, by two frames a length apart', async () => {
+    const data = new Uint8Array(1000);
+    // MPEG-1 layer III, 128 kbit/s at 44.1 kHz: a frame is 417 bytes.
+    for (const at of [7, 424]) data.set([0xff, 0xfb, 0x90, 0x00], at);
+    expect(await describeAudio(file(data), never)).toMatchObject({ ext: 'mp3' });
+    await expect(describeAudio(file(data.slice(0, 400)), never)).rejects.toThrow(NotAudioError);
+  });
+
+  it('keeps a recording whose file time no date can hold', async () => {
+    expect(await describeAudio(file('fLaC', 'a.flac', '', 1e20), never)).not.toHaveProperty('modifiedAt');
+  });
+
   it('reports what can be played, and the file time', async () => {
     const f = file('fLaC', 'a.flac', '', Date.UTC(2026, 0, 2));
     expect(await describeAudio(f, { canPlayType: () => 'probably' })).toMatchObject({
@@ -73,7 +97,9 @@ describe('importAudio', () => {
     const { info, ref } = await importAudio(f, { sink, id: 'n1', ...never });
     expect(ref).toBe('n1/audio');
     expect(info.playable).toBe('no');
-    expect(sink.setContent).toHaveBeenCalledWith('n1', 'audio', f, { mimeType: 'audio/amr' });
+    expect(sink.setContent).toHaveBeenCalledWith('n1', 'audio', expect.any(Blob), { mimeType: 'audio/amr' });
+    const [, , content] = sink.setContent.mock.calls[0] as unknown as [string, string, Blob];
+    expect([content.type, content.size]).toEqual(['audio/amr', f.size]);
   });
 
   it('writes nothing for a file that is not audio', async () => {
