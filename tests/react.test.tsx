@@ -150,6 +150,19 @@ describe('<TimedText> with a host that is not careful', () => {
     expect(audio.play).not.toHaveBeenCalled();
   });
 
+  it('does not scroll again for a cues array re-made with the same lines', () => {
+    const audio = fakeAudio();
+    const render = () => <TimedText cues={cues.map((c) => ({ ...c }))} port={audio} />;
+    mount(render());
+    const list = host.querySelector<HTMLElement>('[role="region"]')!;
+    const scrollTo = vi.fn();
+    list.scrollTo = scrollTo as unknown as typeof list.scrollTo;
+    act(() => root!.render(<StrictMode>{render()}</StrictMode>));
+    expect(scrollTo).not.toHaveBeenCalled();
+    act(() => audio.at(3));
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a play held for its seek when the cues array is re-made', async () => {
     const audio = Object.assign(fakeAudio(), { ended: true, seeking: true });
     const render = () => <StrictMode><TimedText cues={cues.map((c) => ({ ...c }))} port={audio} /></StrictMode>;

@@ -17,7 +17,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import type { CueLike } from './cues.js';
+import { cueAt, type CueLike } from './cues.js';
 import { attachFollow, createFollow, type AttachedFollow, type Follow } from './follow.js';
 import {
   createTimedText,
@@ -222,7 +222,10 @@ export function TimedText<C extends CueLike = CueLike>(props: TimedTextProps<C>)
   );
   const { state, tapCue } = useTimedText(cues, port, { ...options, follow });
 
+  /** The line last brought into view: `bring` again only when it, or what places it, changed. */
+  const brought = useRef('');
   useEffect(() => {
+    brought.current = '';
     view.current = attachFollow(list.current!, follow, { anchor });
     return () => {
       view.current?.detach();
@@ -233,12 +236,16 @@ export function TimedText<C extends CueLike = CueLike>(props: TimedTextProps<C>)
   // Apart from the above: it cancels a planned return, which a new `anchor` must not.
   useEffect(() => () => follow.dispose(), [follow]);
 
-  const lastLit = useRef(-1);
-  if (state.cue >= 0) lastLit.current = state.cue;
+  const { epsilonS } = options;
   useEffect(() => {
-    // Between cues (`gaps`) "Back to now" still has somewhere to go: the last line lit.
-    view.current?.bring(lines.current[lastLit.current]);
-  }, [state.cue, following, anchor, cues]);
+    // With no line lit (before the first cue, or in a gap with `gaps`), the last one started.
+    const at = state.cue >= 0 ? state.cue : Math.max(0, cueAt(cues, port.currentTime, { epsilonS }));
+    // Not on every render: each `bring` would claim a hand scroll that follows it as its own.
+    const key = JSON.stringify([at, following, anchor, cues.length, cues[at]?.start, cues[at]?.text]);
+    if (key === brought.current) return;
+    brought.current = key;
+    view.current?.bring(lines.current[at]);
+  }, [state.cue, following, anchor, cues, port, epsilonS]);
 
   const setRef = useCallback((i: number, el: HTMLElement | null) => {
     lines.current[i] = el;
@@ -259,7 +266,8 @@ export function TimedText<C extends CueLike = CueLike>(props: TimedTextProps<C>)
             cue={cue}
             index={i}
             current={i === state.cue}
-            word={i === state.cue ? state.word : -1}
+            // The state is a render behind new cues: never a word the cue does not have.
+            word={i === state.cue && state.word < (cue.words?.length ?? 0) ? state.word : -1}
             render={renderCue}
             onTap={tapCue}
             setRef={setRef}
