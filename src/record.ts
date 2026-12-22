@@ -141,7 +141,7 @@ export interface RecorderOptions<Ref> {
   onStateChange?: (state: RecorderState) => void;
 }
 
-/** How long `stop()` waits for the store to clear a take the sink already has. */
+/** How long `stop()` and `cancel()` wait for the store to clear a take. */
 const CLEANUP_WAIT_MS = 2000;
 
 export type RecorderState = 'idle' | 'starting' | 'recording' | 'paused' | 'stopped';
@@ -154,7 +154,7 @@ export interface AudioRecorder<Ref> {
   resume(): void;
   /** Writes the take to the sink. On failure the take stays recoverable, and `stop` can be retried. */
   stop(): Promise<ImportedAudio<Ref>>;
-  /** Gives the take up: nothing is written, nothing is kept. */
+  /** Gives the take up: nothing is written or kept. During `stop()`, the upload finishes instead. */
   cancel(): Promise<void>;
 }
 
@@ -190,7 +190,11 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
   const setState = (next: RecorderState) => {
     if (next === state) return;
     state = next;
-    onStateChange?.(next);
+    try {
+      onStateChange?.(next);
+    } catch (error) {
+      console.warn('onStateChange threw:', error); // never costs the take
+    }
   };
   const report = (error: unknown) => {
     try {
@@ -272,18 +276,25 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
       free();
       release();
       take = undefined;
+      ended = Promise.resolve(); // nothing will fire `onstop`
       setState('idle');
       throw error;
     }
   }
 
+  /** Waits for the store, but not for ever: a hung one finishes (or not) on its own. */
+  const bounded = (work: Promise<unknown>) =>
+    Promise.race([work, new Promise((resolve) => setTimeout(resolve, CLEANUP_WAIT_MS))]);
+
   async function finish(): Promise<ImportedAudio<Ref>> {
     if (recorder!.state !== 'inactive') recorder!.stop();
     await ended;
     // The take is whole in memory: a slow or hung store never holds it back.
-    const done = await send(parts, take!, sink);
-    const cleared = written.then(() => chunks.remove(takeId)).catch(report).finally(() => release());
-    await Promise.race([cleared, new Promise((resolve) => setTimeout(resolve, CLEANUP_WAIT_MS))]);
+    const done = await send(parts, take!, sink).catch((error) => {
+      keep(); // one more try for a chunk the store missed: recovery may be all there is
+      throw error;
+    });
+    await bounded(written.then(() => chunks.remove(takeId)).catch(report).finally(() => release()));
     return done;
   }
 
@@ -314,12 +325,7 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
       if (recorder && recorder.state !== 'inactive') recorder.stop();
       await ended;
       setState('stopped');
-      try {
-        await written;
-        if (begun) await chunks.remove(takeId);
-      } finally {
-        release();
-      }
+      await bounded(written.then(() => (begun ? chunks.remove(takeId) : undefined)).finally(() => release()));
     },
   };
 }
