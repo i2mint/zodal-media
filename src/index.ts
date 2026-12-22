@@ -10,12 +10,13 @@
  * - `./sleep`: a sleep timer: pause after listening minutes or at a point, with a fade.
  * - `./end-mode`: what plays when an item ends (stop, repeat one, in order, repeat all, shuffle).
  * - `./transport`: a headless player with a queue over any `MediaPort`.
+ * - `./stretch`: synchronised stems (`StemPlayer`) on one AudioContext.
  * - `./commands`: the transport's and the sleep timer's actions as acture commands (needs `acture` and `zod`).
  *
  * - `./react`: `<TimedText>`, `useTimedText`, `useMediaState`, `useSleepState` (needs `react`).
  *
  * The root re-exports the pure parts (cues, vtt, segments, playback, follow, timed text, sleep, end mode): no zustand, acture or
- * zod. Import the transport, the commands and the React
+ * zod. Import the transport, the stems, the commands and the React
  * bindings from their subpaths.
  */
 export * from './cues.js';
