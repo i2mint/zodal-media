@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createBufferStemPlayer, createTimeMap, STEM_LEAD_S } from '../src/stretch.js';
+import { createBufferStemPlayer, createStretchStemPlayer, createTimeMap, STEM_LEAD_S, type StretchFactory } from '../src/stretch.js';
 
 /** The part of an AudioContext the player uses, with a clock the test moves. */
 function fakeContext() {
@@ -221,5 +221,113 @@ describe('createBufferStemPlayer', () => {
     player.play();
     expect(player.stems()).toEqual([]);
     expect(fake.started).toHaveLength(0);
+  });
+});
+
+/** A stand-in for `signalsmith-stretch`: records what each node is told. */
+function fakeStretch() {
+  const nodes: Array<{ changes: Array<Record<string, unknown>>; off: boolean; dropped: boolean }> = [];
+  const factory = (async () => {
+    const node = {
+      changes: [] as Array<Record<string, unknown>>,
+      off: false,
+      dropped: false,
+      schedule: (change: Record<string, unknown>) => node.changes.push(change),
+      addBuffers: async () => 0,
+      dropBuffers: async () => {
+        node.dropped = true;
+      },
+      connect() {},
+      disconnect() {
+        node.off = true;
+      },
+    };
+    nodes.push(node);
+    return node;
+  }) as unknown as StretchFactory;
+  return { nodes, factory };
+}
+
+const decodeChannels = async (_: AudioContext, url: string) =>
+  ({ duration: lengths[url], numberOfChannels: 2, getChannelData: () => new Float32Array(4) }) as unknown as AudioBuffer;
+
+describe('createStretchStemPlayer', () => {
+  async function stretched() {
+    const fake = fakeContext();
+    const s = fakeStretch();
+    const player = createStretchStemPlayer<'lead' | 'band'>(fake.audio, { decode: decodeChannels, stretch: async () => s.factory });
+    await player.load(urls);
+    return { ...fake, ...s, player };
+  }
+
+  it('changes key and tempo on every stem at one clock time, and keeps its own position', async () => {
+    const { player, nodes, ctx } = await stretched();
+    expect(player.capabilities).toEqual({ pitch: true, rate: true });
+    player.play();
+    ctx.currentTime = 2;
+    player.setRate(0.5);
+    const [a, b] = nodes.map((n) => n.changes.at(-1)!);
+    expect(a).toEqual(b);
+    expect(a).toMatchObject({ active: true, rate: 0.5, output: 2 + STEM_LEAD_S });
+    ctx.currentTime = 2 + STEM_LEAD_S + 4;
+    expect(player.position()).toBeCloseTo((a!.input as number) + 2, 6);
+    player.setSemitones(-3);
+    expect(nodes[1]!.changes.at(-1)).toMatchObject({ active: true, semitones: -3, rate: 0.5 });
+  });
+
+  it('pauses, seeks while paused, and stops at the end', async () => {
+    const { player, nodes, ctx } = await stretched();
+    player.play();
+    ctx.currentTime = 3;
+    player.pause();
+    expect(nodes[0]!.changes.at(-1)).toMatchObject({ active: false });
+    player.seek(11);
+    expect(nodes[0]!.changes.at(-1)).toMatchObject({ active: false, input: 11 });
+    player.play();
+    ctx.currentTime = 100;
+    expect([player.playing(), player.position()]).toEqual([false, 12]);
+    expect(nodes[0]!.changes.at(-1)).toMatchObject({ active: false, input: 12 });
+  });
+
+  it('reuses its nodes across loads, silenced and emptied in between', async () => {
+    const { player, nodes } = await stretched();
+    player.play();
+    await player.load({ lead: 'lead.mp3' });
+    expect(nodes).toHaveLength(2);
+    expect(nodes.every((n) => n.dropped && n.changes.some((c) => c.active === false))).toBe(true);
+    player.dispose();
+    expect(nodes.every((n) => n.off && n.changes.at(-1)!.active === false)).toBe(true);
+  });
+
+  it('does not skip forward when a dial is dragged', async () => {
+    const { player, ctx } = await stretched();
+    player.play();
+    for (let i = 1; i <= 100; i++) {
+      ctx.currentTime = i * 0.016;
+      player.setRate(1 + (i % 2) * 0.001);
+    }
+    expect(player.position()).toBeCloseTo(1.6, 1);
+  });
+
+  it.each([
+    ['the library will not load', async () => Promise.reject(new Error('no wasm'))],
+    ['the worklet never answers', async () => (() => new Promise(() => {})) as unknown as StretchFactory],
+  ])('plays buffer sources when %s', async (_, stretch) => {
+    const fake = fakeContext();
+    const onFallback = vi.fn();
+    const player = createStretchStemPlayer(fake.audio, {
+      decode: decodeChannels,
+      stretch: stretch as () => Promise<StretchFactory>,
+      startTimeoutMs: 5,
+      onFallback,
+    });
+    await player.load(urls);
+    expect(onFallback).toHaveBeenCalled();
+    expect(player.capabilities).toEqual({ pitch: false, rate: false });
+    player.setRate(2);
+    player.play();
+    expect(fake.started).toHaveLength(2);
+    fake.ctx.currentTime = STEM_LEAD_S + 1;
+    expect(player.position()).toBeCloseTo(1, 6);
   });
 });
