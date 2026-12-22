@@ -13,9 +13,9 @@
 
 export interface StemPlayerCapabilities {
   /** Key shift without changing the tempo. */
-  pitch: boolean;
+  readonly pitch: boolean;
   /** Tempo change without changing the key. */
-  rate: boolean;
+  readonly rate: boolean;
 }
 
 export interface StemPlayer<S extends string = string> {
@@ -33,10 +33,11 @@ export interface StemPlayer<S extends string = string> {
   /** False once the end is reached. */
   playing(): boolean;
   stems(): S[];
-  /** 0 is silent, 1 as recorded. Kept for a stem not loaded yet. */
+  /** A linear gain: 0 is silent, 1 leaves the stem as it is (the limiter after it may still shape the sum). Kept for a stem not loaded yet. */
   setGain(stem: S, gain: number): void;
   setRate(rate: number): void;
   setSemitones(semitones: number): void;
+  /** Read it after `load` resolves: a strategy may only then know what it can do. */
   readonly capabilities: StemPlayerCapabilities;
   dispose(): void;
 }
@@ -167,13 +168,21 @@ export function createBufferStemPlayer<S extends string = string>(
       unload();
       const entries = (Object.entries(urls) as Array<[S, string | undefined]>).filter((e): e is [S, string] => !!e[1]);
       let done = 0;
-      const decoded = await Promise.all(
-        entries.map(async ([stem, url]): Promise<[S, AudioBuffer]> => {
-          const buffer = await decode(ctx, url);
-          if (!stale()) onProgress?.(++done, entries.length);
-          return [stem, buffer];
-        }),
-      );
+      let failed = false;
+      let decoded: Array<[S, AudioBuffer]>;
+      try {
+        decoded = await Promise.all(
+          entries.map(async ([stem, url]): Promise<[S, AudioBuffer]> => {
+            const buffer = await decode(ctx, url);
+            if (!stale() && !failed) onProgress?.(++done, entries.length);
+            return [stem, buffer];
+          }),
+        );
+      } catch (error) {
+        failed = true;
+        if (stale()) return; // a load that was replaced has nothing to report
+        throw error;
+      }
       if (stale()) return;
       buffers = decoded;
       duration = Math.max(0, ...decoded.map(([, buffer]) => buffer.duration));
@@ -186,8 +195,11 @@ export function createBufferStemPlayer<S extends string = string>(
     },
     play() {
       settle();
-      if (map.running || !buffers.length) return;
-      if (ctx.state === 'suspended') void ctx.resume();
+      if (!buffers.length) return;
+      // Before the running check: a resume the browser refused (no gesture yet), or a context it
+      // interrupted, is asked again by the next `play`.
+      if (ctx.state !== 'running' && ctx.state !== 'closed') void ctx.resume().catch(() => {});
+      if (map.running) return;
       const at = map.position();
       start(at >= duration - END_EPSILON_S ? 0 : at);
     },

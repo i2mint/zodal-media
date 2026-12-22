@@ -5,32 +5,39 @@ import { createBufferStemPlayer, createTimeMap, STEM_LEAD_S } from '../src/stret
 function fakeContext() {
   const started: Array<{ when: number; from: number; stopped: boolean }> = [];
   const gains: Array<{ gain: { value: number; setTargetAtTime: ReturnType<typeof vi.fn> }; off: boolean }> = [];
+  const links = new Map<object, object>();
+  const wire = <N extends object>(node: N) =>
+    Object.assign(node, {
+      connect(to: object) {
+        links.set(node, to);
+      },
+    });
+  const sourceNodes: Array<{ buffer: unknown } & object> = [];
   const ctx = {
     currentTime: 0,
     state: 'suspended',
-    destination: {},
+    destination: { name: 'speakers' },
     resume: vi.fn(async () => {}),
     createDynamicsCompressor() {
       const p = () => ({ value: 0 });
-      return { threshold: p(), knee: p(), ratio: p(), attack: p(), release: p(), connect() {}, disconnect() {} };
+      return wire({ threshold: p(), knee: p(), ratio: p(), attack: p(), release: p(), disconnect() {} });
     },
     createGain() {
       const node = {
         off: false,
         gain: { value: 1, cancelScheduledValues() {}, setTargetAtTime: vi.fn() },
-        connect() {},
         disconnect() {
           node.off = true;
         },
       };
+      wire(node);
       gains.push(node);
       return node;
     },
     createBufferSource() {
       const record = { when: 0, from: 0, stopped: false };
-      return {
-        buffer: null,
-        connect() {},
+      const node = wire({
+        buffer: null as unknown,
         disconnect() {},
         start(when: number, from: number) {
           Object.assign(record, { when, from });
@@ -39,10 +46,14 @@ function fakeContext() {
         stop() {
           record.stopped = true;
         },
-      };
+      });
+      sourceNodes.push(node);
+      return node;
     },
   };
-  return { ctx, audio: ctx as unknown as AudioContext, started, gains };
+  /** The nodes from `node` to the last one it reaches. */
+  const path = (node: object): object[] => (links.has(node) ? [node, ...path(links.get(node)!)] : [node]);
+  return { ctx, audio: ctx as unknown as AudioContext, started, gains, sourceNodes, path };
 }
 
 const lengths: Record<string, number> = { 'lead.mp3': 10, 'band.mp3': 12 };
@@ -90,6 +101,52 @@ describe('createBufferStemPlayer', () => {
     ctx.currentTime = 2 + STEM_LEAD_S;
     expect(player.position()).toBeCloseTo(2);
     expect(player.playing()).toBe(true);
+  });
+
+  it('wires each stem through its gain and the limiter to the speakers', async () => {
+    const { ctx, player, gains, sourceNodes, path } = await loaded();
+    player.play();
+    sourceNodes.forEach((source, i) => {
+      const route = path(source);
+      expect(route).toHaveLength(4);
+      expect(route[1]).toBe(gains[i]);
+      expect(route[3]).toBe(ctx.destination);
+    });
+    expect(sourceNodes.map((s) => (s.buffer as AudioBuffer).duration)).toEqual([10, 12]);
+  });
+
+  it('asks a context that stayed suspended to resume on the next play', async () => {
+    const { ctx, player } = await loaded();
+    ctx.resume.mockImplementation(async () => {
+      throw new Error('no gesture yet');
+    });
+    player.play();
+    ctx.state = 'interrupted';
+    player.play();
+    expect(ctx.resume).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops what was playing when another song loads', async () => {
+    const { player, started, gains } = await loaded();
+    player.play();
+    await player.load({ lead: 'lead.mp3' });
+    expect(started.every((s) => s.stopped)).toBe(true);
+    expect(gains.slice(0, 2).every((g) => g.off)).toBe(true);
+    expect(player.playing()).toBe(false);
+  });
+
+  it('reports a failed decode to the load that is current, and only to it', async () => {
+    const { audio } = fakeContext();
+    const bad = async (c: AudioContext, url: string) => {
+      if (url === 'gone') throw new Error('404');
+      return decode(c, url);
+    };
+    const player = createBufferStemPlayer(audio, { decode: bad });
+    await expect(player.load({ lead: 'gone' })).rejects.toThrow('404');
+    const replaced = player.load({ lead: 'gone' });
+    const next = player.load({ band: 'band.mp3' });
+    await expect(Promise.all([replaced, next])).resolves.toBeDefined();
+    expect(player.stems()).toEqual(['band']);
   });
 
   it('pauses where it is and plays on from there', async () => {
