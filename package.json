@@ -1,6 +1,6 @@
 {
   "name": "@zodal/media",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Headless audio and media UI affordances for zodal: timed text (transcripts, lyrics, subtitles) that follows the voice, a safe seek-and-play, a transport with a queue, and its commands.",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -125,6 +125,16 @@
       "require": {
         "types": "./dist/react.d.cts",
         "default": "./dist/react.cjs"
+      }
+    },
+    "./stretch": {
+      "import": {
+        "types": "./dist/stretch.d.ts",
+        "default": "./dist/stretch.js"
+      },
+      "require": {
+        "types": "./dist/stretch.d.cts",
+        "default": "./dist/stretch.cjs"
       }
     }
   },
