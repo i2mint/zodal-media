@@ -30,7 +30,8 @@ export const DEFAULT_PREVIOUS_GRACE_S = 3;
 /**
  * A new segment where the cue's `segment` or `speaker` differs from the one before. A cue that
  * does not say (no voice tag on a WebVTT line) goes on as before: as `segmentsOf`'s default rule,
- * it is given for `previous` the last values any cue said.
+ * it is given for `previous` the last values any cue said. (Called from your own rule, `previous`
+ * is just the cue before, so an untagged one there counts as a change.)
  */
 export function segmentOrSpeakerChanges(cue: SegmentableCue, previous: SegmentableCue): boolean {
   return (

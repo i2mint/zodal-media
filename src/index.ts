@@ -12,8 +12,11 @@
  * - `./transport`: a headless player with a queue over any `MediaPort`.
  * - `./commands`: the transport's and the sleep timer's actions as acture commands (needs `acture` and `zod`).
  *
+ * - `./react`: `<TimedText>`, `useTimedText`, `useMediaState`, `useSleepState` (needs `react`).
+ *
  * The root re-exports the pure parts (cues, vtt, segments, playback, follow, timed text, sleep, end mode): no zustand, acture or
- * zod. Import the transport and the commands from their subpaths.
+ * zod. Import the transport, the commands and the React
+ * bindings from their subpaths.
  */
 export * from './cues.js';
 export * from './vtt.js';

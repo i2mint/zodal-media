@@ -42,7 +42,14 @@ export interface TimedText {
   dispose(): void;
 }
 
-export function createTimedText(cues: readonly CueLike[], port: TimedTextPort, options: TimedTextOptions = {}): TimedText {
+export function createTimedText(
+  cues: readonly CueLike[] | (() => readonly CueLike[]),
+  port: TimedTextPort,
+  options: TimedTextOptions = {},
+): TimedText {
+  // A function is read each time, so a host whose cues change keeps the same timed text (and a
+  // play it is holding for a seek).
+  const current = typeof cues === 'function' ? cues : () => cues;
   const { playOnTap = true, play, follow, ...lookup } = options;
   let state: TimedTextState = { cue: -1, word: -1 };
   const listeners = new Set<(state: TimedTextState, previous: TimedTextState) => void>();
@@ -50,8 +57,9 @@ export function createTimedText(cues: readonly CueLike[], port: TimedTextPort, o
 
   const tick = () => {
     const time = port.currentTime;
-    const cue = cueAt(cues, time, lookup);
-    const word = wordAt(cues[cue], time);
+    const list = current();
+    const cue = cueAt(list, time, lookup);
+    const word = wordAt(list[cue], time);
     if (cue === state.cue && word === state.word) return;
     const previous = state;
     state = { cue, word };
@@ -72,7 +80,7 @@ export function createTimedText(cues: readonly CueLike[], port: TimedTextPort, o
     },
     tick,
     tapCue(index) {
-      const cue = cues[index];
+      const cue = current()[index];
       if (!cue) return;
       follow?.resume();
       cancelHeldPlay();

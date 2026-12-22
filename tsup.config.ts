@@ -3,7 +3,7 @@ import { defineConfig } from 'tsup';
 const entries = ['index', 'cues', 'vtt', 'segments', 'playback', 'follow', 'timed-text', 'sleep', 'end-mode', 'transport', 'commands'];
 
 export default defineConfig({
-  entry: Object.fromEntries(entries.map((e) => [e, `src/${e}.ts`])),
+  entry: { ...Object.fromEntries(entries.map((e) => [e, `src/${e}.ts`])), react: 'src/react.tsx' },
   format: ['cjs', 'esm'],
   dts: true,
   sourcemap: true,
