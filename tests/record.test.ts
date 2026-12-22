@@ -273,4 +273,39 @@ describe('when things fail', () => {
     expect(states).toEqual(['starting', 'recording', 'stopped']);
     await r.stop();
   });
+
+  it('cancels when the store hangs, and after a recorder that would not start', async () => {
+    vi.useFakeTimers();
+    const f = fakes();
+    const hung = { ...createMemoryChunkStore(), begin: () => new Promise<void>(() => {}) };
+    const a = createRecorder({ ...f.options, locks: undefined, chunks: hung });
+    await a.start();
+    f.recorder().emit(HEADER);
+    const cancelled = a.cancel();
+    await vi.advanceTimersByTimeAsync(5000);
+    await cancelled;
+    vi.useRealTimers();
+
+    class Broken extends (f.options.Recorder as unknown as new (...args: unknown[]) => object) {
+      static isTypeSupported = () => false;
+      start() {
+        throw new Error('NotSupportedError');
+      }
+    }
+    const b = createRecorder({ ...f.options, Recorder: Broken as unknown as typeof MediaRecorder, chunks: createMemoryChunkStore() });
+    await expect(b.start()).rejects.toThrow('NotSupportedError');
+    await b.cancel();
+  });
+
+  it('records on when the state handler throws', async () => {
+    const f = fakes();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const r = createRecorder({ ...f.options, chunks: createMemoryChunkStore(), onStateChange: () => {
+      throw new Error('handler bug');
+    } });
+    await r.start();
+    expect(r.state()).toBe('recording');
+    await r.cancel();
+    warn.mockRestore();
+  });
 });
