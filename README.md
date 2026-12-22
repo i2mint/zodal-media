@@ -38,6 +38,7 @@ A transcript plays from a tapped line (the default). A lyrics panel whose player
 |---|---|
 | `./cues` | `cueAt` (with a 10 ms tolerance, and `gaps: true` for subtitles), `wordAt`, `cuesDuration`, `formatTime`. Pure. |
 | `./vtt` | `parseWebVtt(text)`: a WebVTT (or SRT) file of captions or chapters as cues, with ids and voice-tag speakers. Pure. |
+| `./segments` | `segmentsOf(cues)`: chapters where the `segment` number or speaker changes (`startsSegment` to decide otherwise), `segmentAt`, and `previousSegmentStart` (a CD player's) / `nextSegmentStart`. Pure; the three lookups also work on a WebVTT chapters file's cues as they are. |
 | `./playback` | `seekThenPlay(el, t)` and `seekLanded(el)`: play from a chosen point, safely on Safari too (below). |
 | `./follow` | `createFollow` (headless: following, finger-down hold, optional auto-resume) and `attachFollow` (one scroll container, never `scrollIntoView`). |
 | `./timed-text` | `createTimedText(cues, port, options)`: the current cue and word, `tapCue`, `cancelHeldPlay`. |
@@ -46,7 +47,7 @@ A transcript plays from a tapped line (the default). A lyrics panel whose player
 | `./transport` | `createMediaPlayer(port)`: a zustand store with play, pause, seek, skip, rate, volume and a queue, over any `MediaPort`. |
 | `./commands` | `mediaCommands(player)`: the transport's actions as [acture](https://www.npmjs.com/package/acture) commands, continuous ones marked. |
 
-The root export is the pure part (cues, vtt, playback, follow, timed text), with no dependency at all; the transport and its commands come from their subpaths.
+The root export is the pure part (cues, vtt, segments, playback, follow, timed text), with no dependency at all; the transport and its commands come from their subpaths.
 
 ## A sleep timer
 
