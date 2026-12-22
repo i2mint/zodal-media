@@ -37,6 +37,23 @@ describe('segmentsOf', () => {
     expect(s.map((x) => x.cue)).toEqual([0, 3]);
   });
 
+  it('hands its own rule the cue before, as it is', () => {
+    class Cue {
+      constructor(private from: number) {}
+      get start() {
+        return this.from;
+      }
+      get end() {
+        return this.from + 1;
+      }
+      gapAfter(previous: Cue) {
+        return this.start - previous.end;
+      }
+    }
+    const s = segmentsOf([new Cue(0), new Cue(1), new Cue(9)], { startsSegment: (c, p) => c.gapAfter(p) > 2 });
+    expect(s.map((x) => x.cue)).toEqual([0, 2]);
+  });
+
   it('cuts a long lead at a word, and a single long word at the limit', () => {
     const opts = { leadChars: 10, minSegments: 1 };
     const lead = (text: string) => segmentsOf([{ start: 0, end: 1, text }], opts)[0].lead;

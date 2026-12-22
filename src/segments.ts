@@ -29,8 +29,8 @@ export const DEFAULT_PREVIOUS_GRACE_S = 3;
 
 /**
  * A new segment where the cue's `segment` or `speaker` differs from the one before. A cue that
- * does not say (no voice tag on a WebVTT line) goes on as before: `segmentsOf` passes `previous`
- * with the last values any cue said.
+ * does not say (no voice tag on a WebVTT line) goes on as before: as `segmentsOf`'s default rule,
+ * it is given for `previous` the last values any cue said.
  */
 export function segmentOrSpeakerChanges(cue: SegmentableCue, previous: SegmentableCue): boolean {
   return (
@@ -45,7 +45,10 @@ function withoutDeliveryTag(text: string): string {
 }
 
 export interface SegmentsOfOptions<C extends SegmentableCue = SegmentableCue> {
-  /** Whether `cue` opens a new segment after `previous`. Default: `segment` or `speaker` changed. */
+  /**
+   * Whether `cue` opens a new segment after `previous`, the cue just before it. Default:
+   * `segmentOrSpeakerChanges`, against the last speaker and segment any cue said.
+   */
   startsSegment?: (cue: C, previous: C) => boolean;
   /** The longest `lead`, its `…` included; a longer text is cut, at a word when one is near. */
   leadChars?: number;
@@ -70,20 +73,22 @@ export function segmentsOf<C extends SegmentableCue>(
   cues: readonly C[],
   options: SegmentsOfOptions<C> = {},
 ): Segment[] {
-  const { startsSegment = segmentOrSpeakerChanges, leadChars = DEFAULT_LEAD_CHARS, minSegments = 2 } = options;
+  const { startsSegment, leadChars = DEFAULT_LEAD_CHARS, minSegments = 2 } = options;
   const out: Segment[] = [];
-  let known: C | undefined; // the cue before, with the last speaker and segment anything said
+  // What the cues so far last said, for the default rule.
+  let known: SegmentableCue = { start: 0, end: 0 };
   cues.forEach((cue, i) => {
     const lead = leadOf(withoutDeliveryTag(cue.text ?? ''), leadChars);
     const open = out[out.length - 1];
-    if (!known || startsSegment(cue, known)) {
-      out.push({ index: out.length, start: cue.start, end: cue.end, speaker: cue.speaker ?? known?.speaker ?? '', lead, cue: i });
+    const starts = i === 0 || (startsSegment ? startsSegment(cue, cues[i - 1]) : segmentOrSpeakerChanges(cue, known));
+    if (starts) {
+      out.push({ index: out.length, start: cue.start, end: cue.end, speaker: cue.speaker ?? known.speaker ?? '', lead, cue: i });
     } else {
       open.end = Math.max(open.end, cue.end);
       open.lead ||= lead; // a segment opening on `[music]` is labelled by its first words
       open.speaker ||= cue.speaker ?? '';
     }
-    known = { ...cue, speaker: cue.speaker ?? known?.speaker, segment: cue.segment ?? known?.segment };
+    known = { start: cue.start, end: cue.end, speaker: cue.speaker ?? known.speaker, segment: cue.segment ?? known.segment };
   });
   return out.length >= minSegments ? out : [];
 }
