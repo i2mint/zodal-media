@@ -4,7 +4,7 @@ Headless audio and media UI affordances for the zodal ecosystem: timed text (a t
 
 ```bash
 pnpm add @zodal/media
-# ./transport also needs zustand; ./commands also needs acture and zod
+# ./transport also needs zustand; ./commands also needs acture and zod; ./react needs react
 ```
 
 ## A transcript or lyrics panel in a few lines
@@ -32,6 +32,17 @@ audio.addEventListener('seeked', text.tick);
 
 A transcript plays from a tapped line (the default). A lyrics panel whose player lives elsewhere passes `playOnTap: false` and only moves there. `createFollow()` without `resumeAfterMs` never comes back by itself: show a "Back to now" button that calls `follow.resume()`.
 
+## In React
+
+```tsx
+import { TimedText } from '@zodal/media/react';
+
+// `cues` must be stable between renders; the box around it needs a height.
+<TimedText cues={cues} port={audio} anchor={0.35} />
+```
+
+Lines carry `data-on` on the current one and there is a "Back to now" button after a hand scroll; the styling is yours. `renderCue(cue, { current, word })` draws a line another way. `useTimedText` is the same without the markup; `useMediaState(player, select)` and `useSleepState(timer, select)` read the headless parts.
+
 ## What is in it
 
 | Subpath | What |
@@ -45,6 +56,7 @@ A transcript plays from a tapped line (the default). A lyrics panel whose player
 | `./sleep` | `createSleepTimer(port)`: pause after listening minutes, at a media time or at the end, with a fade; `formatCountdown`, `SLEEP_MINUTES`. |
 | `./end-mode` | `createEndPolicy()`: what plays when an item ends (stop, repeat one, in order, repeat all, shuffle) over the set playback started from; `END_MODE_INFO` holds the words and standard icons. |
 | `./transport` | `createMediaPlayer(port)`: a zustand store with play, pause, seek, skip, rate, volume and a queue, over any `MediaPort`. |
+| `./react` | `<TimedText>`, `useTimedText`, `useMediaState`, `useSleepState`. React 18 or later. |
 | `./commands` | `mediaCommands(player)`: the transport's actions as [acture](https://www.npmjs.com/package/acture) commands, continuous ones marked. |
 
 The root export is the pure part (cues, vtt, segments, playback, follow, timed text), with no dependency at all; the transport and its commands come from their subpaths.
@@ -91,6 +103,6 @@ In WebKit (Safari, and every browser on an iPhone or iPad), `el.currentTime = t;
 
 It pools the fleet's copies of the same ideas: `@zodal/speech` (i2mint/zodal-speech: the transcript player of spoken overviews, whose `./media` seed became `./transport`), arioso's lyrics navigator (container scroll at 35 %, auto-resume, finger hold), and srtplay (gaps between subtitles). The name and scope were decided in media_hub's research (`@zodal/media`, with `@zodal/speech` kept as a preset; i2mint/zodal-speech#4). The timed-text wire model belongs to lacing (`AlignedTrackV1`); this package reads cues structurally.
 
-Next: `./media-session` (lock-screen controls with `setPositionState`), `./react` (`useMediaClock`, `<TimedText>`), `./waveform`, `./range` (loop, A–B), and `@zodal/speech` re-based on this package.
+Next: `./media-session` (lock-screen controls with `setPositionState`), `./waveform`, `./range` (loop, A–B), and `@zodal/speech` re-based on this package.
 
 Part of [zodal](https://github.com/i2mint/zodal). MIT.
