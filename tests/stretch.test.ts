@@ -289,12 +289,24 @@ describe('createStretchStemPlayer', () => {
     expect(nodes[0]!.changes.at(-1)).toMatchObject({ active: false, input: 12 });
   });
 
-  it('releases the nodes on dispose, and those of a load that was replaced', async () => {
+  it('reuses its nodes across loads, silenced and emptied in between', async () => {
     const { player, nodes } = await stretched();
+    player.play();
     await player.load({ lead: 'lead.mp3' });
-    expect(nodes.slice(0, 2).every((n) => n.off && n.dropped)).toBe(true);
+    expect(nodes).toHaveLength(2);
+    expect(nodes.every((n) => n.dropped && n.changes.some((c) => c.active === false))).toBe(true);
     player.dispose();
-    expect(nodes.every((n) => n.off && n.dropped)).toBe(true);
+    expect(nodes.every((n) => n.off && n.changes.at(-1)!.active === false)).toBe(true);
+  });
+
+  it('does not skip forward when a dial is dragged', async () => {
+    const { player, ctx } = await stretched();
+    player.play();
+    for (let i = 1; i <= 100; i++) {
+      ctx.currentTime = i * 0.016;
+      player.setRate(1 + (i % 2) * 0.001);
+    }
+    expect(player.position()).toBeCloseTo(1.6, 1);
   });
 
   it.each([

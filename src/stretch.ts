@@ -57,7 +57,8 @@ const TIME_CONSTANTS_PER_RAMP = 3;
 export interface TimeMap {
   readonly running: boolean;
   readonly rate: number;
-  position(): number;
+  /** At clock time `at`; default: now. */
+  position(at?: number): number;
   /** From clock time `when`, the song is at `position`, moving at `rate` if `running`. */
   anchor(position: number, when: number, state?: { rate?: number; running?: boolean }): void;
 }
@@ -74,7 +75,7 @@ export function createTimeMap(now: () => number): TimeMap {
     get rate() {
       return rate;
     },
-    position: () => (running ? pos + Math.max(0, now() - at) * rate : pos),
+    position: (time = now()) => (running ? pos + Math.max(0, time - at) * rate : pos),
     anchor(position, when, state = {}) {
       pos = position;
       at = when;
@@ -131,6 +132,7 @@ interface Voices {
 type Engine<S extends string> = (
   buffers: ReadonlyArray<[S, AudioBuffer]>,
   outputOf: (stem: S) => AudioNode,
+  stale: () => boolean,
 ) => Promise<Voices>;
 
 function bufferVoices<S extends string>(
@@ -196,9 +198,31 @@ export interface StretchStemPlayerOptions extends BufferStemPlayerOptions {
 
 const START_TIMEOUT_MS = 8000;
 
-function release(node: StretchNode): void {
+/**
+ * Idle stretch nodes of each context. The library has no shutdown: a node lives until its
+ * context closes, so a released one is used again rather than left behind.
+ */
+const idle = new WeakMap<BaseAudioContext, StretchNode[]>();
+
+function silence(ctx: AudioContext, node: StretchNode): void {
+  node.schedule({ active: false, input: 0, output: ctx.currentTime, rate: 1, semitones: 0 });
   node.disconnect();
   void node.dropBuffers().catch(() => {});
+}
+
+/** Apart from `stretchVoices`, so that nothing here keeps the decoded samples alive. */
+function voicesOf(ctx: AudioContext, nodes: StretchNode[]): Voices {
+  return {
+    capabilities: { pitch: true, rate: true },
+    stopLead: STEM_LEAD_S,
+    apply({ playing, position, when, rate, semitones }) {
+      nodes.forEach((node) => node.schedule({ active: playing, input: position, output: when, rate, semitones }));
+    },
+    dispose() {
+      nodes.forEach((node) => silence(ctx, node));
+      idle.set(ctx, [...(idle.get(ctx) ?? []), ...nodes.splice(0)]);
+    },
+  };
 }
 
 async function stretchVoices<S extends string>(
@@ -206,6 +230,7 @@ async function stretchVoices<S extends string>(
   { stretch, startTimeoutMs = START_TIMEOUT_MS }: StretchStemPlayerOptions,
   buffers: ReadonlyArray<[S, AudioBuffer]>,
   outputOf: (stem: S) => AudioNode,
+  stale: () => boolean,
 ): Promise<Voices> {
   const nodes: StretchNode[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -213,13 +238,14 @@ async function stretchVoices<S extends string>(
   const build = async () => {
     const factory = await stretch();
     for (const [stem, buffer] of buffers) {
-      if (givenUp) return;
-      const node = (await factory(ctx)) as StretchNode;
-      if (givenUp) return release(node);
+      if (givenUp || stale()) return;
+      const node = idle.get(ctx)?.pop() ?? ((await factory(ctx)) as StretchNode);
+      if (givenUp) return silence(ctx, node);
       nodes.push(node);
       // Copies: the worklet takes ownership of what it is handed.
       const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c).slice());
       await node.addBuffers(channels, channels.map((channel) => channel.buffer));
+      if (givenUp) return; // silenced while it was taking the samples
       node.connect(outputOf(stem));
     }
   };
@@ -232,19 +258,12 @@ async function stretchVoices<S extends string>(
     ]);
   } catch (error) {
     givenUp = true;
-    nodes.forEach(release);
+    nodes.forEach((node) => silence(ctx, node)); // not reused: it may be what failed
     throw error;
   } finally {
     clearTimeout(timer);
   }
-  return {
-    capabilities: { pitch: true, rate: true },
-    stopLead: STEM_LEAD_S,
-    apply({ playing, position, when, rate, semitones }) {
-      nodes.forEach((node) => node.schedule({ active: playing, input: position, output: when, rate, semitones }));
-    },
-    dispose: () => nodes.forEach(release),
-  };
+  return voicesOf(ctx, nodes);
 }
 
 /**
@@ -255,11 +274,11 @@ export function createStretchStemPlayer<S extends string = string>(
   ctx: AudioContext,
   options: StretchStemPlayerOptions,
 ): StemPlayer<S> {
-  return createPlayer<S>(ctx, options, async (buffers, outputOf) => {
+  return createPlayer<S>(ctx, options, async (buffers, outputOf, stale) => {
     try {
-      return await stretchVoices(ctx, options, buffers, outputOf);
+      return await stretchVoices(ctx, options, buffers, outputOf, stale);
     } catch (error) {
-      options.onFallback?.(error);
+      if (!stale()) options.onFallback?.(error);
       return bufferVoices(ctx, buffers, outputOf);
     }
   });
@@ -275,7 +294,7 @@ function createPlayer<S extends string>(
   const map = createTimeMap(() => ctx.currentTime);
   const wanted = new Map<S, number>();
   const gains = new Map<S, GainNode>();
-  let buffers: Array<[S, AudioBuffer]> = [];
+  let names: S[] = [];
   let voices: Voices | undefined;
   let duration = 0;
   // Asked for, and kept across loads; a strategy that cannot change them ignores them.
@@ -293,7 +312,7 @@ function createPlayer<S extends string>(
   };
   const start = (from: number) => apply(true, from, STEM_LEAD_S);
   /** The position `lead` seconds from now, where a change scheduled then takes over. */
-  const ahead = (lead: number) => clamped(map.position() + (map.running ? lead * map.rate : 0));
+  const ahead = (lead: number) => clamped(map.position(ctx.currentTime + lead));
   const halt = (at: number, lead = 0) => apply(false, at, lead);
   const settle = () => {
     if (map.running && map.position() >= duration - END_EPSILON_S) halt(duration);
@@ -305,7 +324,7 @@ function createPlayer<S extends string>(
     map.anchor(0, ctx.currentTime, { running: false });
     gains.forEach((gain) => gain.disconnect());
     gains.clear();
-    buffers = [];
+    names = [];
     duration = 0;
   };
 
@@ -343,7 +362,7 @@ function createPlayer<S extends string>(
         gain.connect(out);
         made.set(stem, gain);
       }
-      const ready = await engine(decoded, (stem) => made.get(stem)!);
+      const ready = await engine(decoded, (stem) => made.get(stem)!, stale);
       if (stale()) {
         ready.dispose();
         made.forEach((gain) => gain.disconnect());
@@ -355,12 +374,12 @@ function createPlayer<S extends string>(
         gain.gain.value = wanted.get(stem) ?? 1;
         gains.set(stem, gain);
       });
-      buffers = decoded;
+      names = decoded.map(([stem]) => stem);
       duration = Math.max(0, ...decoded.map(([, buffer]) => buffer.duration));
     },
     play() {
       settle();
-      if (!buffers.length) return;
+      if (!names.length) return;
       // Before the running check: a resume the browser refused (no gesture yet), or a context it
       // interrupted, is asked again by the next `play`.
       if (ctx.state !== 'running' && ctx.state !== 'closed') void ctx.resume().catch(() => {});
@@ -390,7 +409,7 @@ function createPlayer<S extends string>(
       settle();
       return map.running;
     },
-    stems: () => buffers.map(([stem]) => stem),
+    stems: () => [...names],
     setGain(stem, value) {
       if (!Number.isFinite(value)) return;
       const level = Math.max(0, value);
