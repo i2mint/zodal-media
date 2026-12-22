@@ -59,6 +59,7 @@ Lines carry `data-on` on the current one and there is a "Back to now" button aft
 | `./react` | `<TimedText>`, `useTimedText`, `useMediaState`, `useSleepState`. React 18 or later. |
 | `./stretch` | `createBufferStemPlayer(ctx)`: several stems started together on one AudioContext, each with its own gain (`StemPlayer`). No key or tempo change yet: its `capabilities` say so. |
 | `./import` | `importAudio(file, { sink, id })`: recognise a voice memo or a chat app's voice note from its first bytes (m4a, mp3, ogg/opus, webm, wav, amr…), write it to a content sink (a `@zodal/store` content provider), and say whether this browser can play it. `describeAudio` without writing. Pure. |
+| `./record` | `createRecorder({ sink, id })`: record the microphone, keep each chunk in IndexedDB as it arrives, write the whole take to the sink on `stop()`. After a killed tab, `listRecoverable()` and `recoverRecording(take, { sink })`. A locked phone stops the microphone; at most the last few seconds of a dead tab are lost. |
 | `./commands` | `mediaCommands(player)`: the transport's actions as [acture](https://www.npmjs.com/package/acture) commands, continuous ones marked. |
 
 The root export is the pure part (cues, vtt, segments, playback, follow, timed text), with no dependency at all; the transport and its commands come from their subpaths.
