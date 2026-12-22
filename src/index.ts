@@ -12,6 +12,7 @@
  * - `./transport`: a headless player with a queue over any `MediaPort`.
  * - `./stretch`: synchronised stems (`StemPlayer`) on one AudioContext.
  * - `./import`: recognise an audio file and write it to a content sink.
+ * - `./record`: record in the page, surviving a killed tab.
  * - `./commands`: the transport's and the sleep timer's actions as acture commands (needs `acture` and `zod`).
  *
  * - `./react`: `<TimedText>`, `useTimedText`, `useMediaState`, `useSleepState` (needs `react`).
@@ -29,3 +30,4 @@ export * from './timed-text.js';
 export * from './sleep.js';
 export * from './end-mode.js';
 export * from './import.js';
+export * from './record.js';
