@@ -1,6 +1,6 @@
 import { defineConfig } from 'tsup';
 
-const entries = ['index', 'cues', 'vtt', 'segments', 'playback', 'follow', 'timed-text', 'sleep', 'end-mode', 'transport', 'stretch', 'commands'];
+const entries = ['index', 'cues', 'vtt', 'segments', 'playback', 'follow', 'timed-text', 'sleep', 'end-mode', 'transport', 'stretch', 'import', 'commands'];
 
 export default defineConfig({
   entry: { ...Object.fromEntries(entries.map((e) => [e, `src/${e}.ts`])), react: 'src/react.tsx' },
