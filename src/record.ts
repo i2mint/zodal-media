@@ -58,7 +58,15 @@ export function createIndexedDbChunkStore({ name = 'zodal-media-takes', indexedD
         request.result.createObjectStore(TAKES, { keyPath: 'takeId' });
         request.result.createObjectStore(CHUNKS, { keyPath: ['takeId', 'seq'] });
       };
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        const db = request.result;
+        // Closed by the browser, or another tab upgrading: the next call opens again.
+        db.onclose = db.onversionchange = () => {
+          db.close();
+          opening = undefined;
+        };
+        resolve(db);
+      };
       request.onerror = () => reject(request.error);
     }).catch((error) => {
       opening = undefined; // try again next time
@@ -69,10 +77,16 @@ export function createIndexedDbChunkStore({ name = 'zodal-media-takes', indexedD
   async function transact<T>(mode: IDBTransactionMode, work: (tx: IDBTransaction) => IDBRequest<T> | void): Promise<T> {
     const db = await open();
     return new Promise<T>((resolve, reject) => {
-      const tx = db.transaction([TAKES, CHUNKS], mode);
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction([TAKES, CHUNKS], mode);
+      } catch (error) {
+        opening = undefined; // a dead connection
+        return reject(error);
+      }
       const request = work(tx);
       tx.oncomplete = () => resolve(request?.result as T);
-      tx.onerror = tx.onabort = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('The recording could not be read or written.'));
     });
   }
   const of = (takeId: string) => IDBKeyRange.bound([takeId, 0], [takeId, Number.MAX_SAFE_INTEGER]);
@@ -97,9 +111,11 @@ const lockName = (takeId: string) => `zodal-media:take:${takeId}`;
 
 /** Holds the take's lock until the returned function is called (or the tab dies). */
 function hold(locks: Locks | undefined, takeId: string): Promise<() => void> {
-  if (!locks) return Promise.resolve(() => {});
+  const none = () => {};
+  if (!locks) return Promise.resolve(none);
   return new Promise((granted) => {
-    void locks.request(lockName(takeId), () => new Promise<void>((release) => granted(release)));
+    // Refused (a sandboxed page): record without it.
+    locks.request(lockName(takeId), () => new Promise<void>((release) => granted(release))).catch(() => granted(none));
   });
 }
 
@@ -121,7 +137,12 @@ export interface RecorderOptions<Ref> {
   wakeLock?: Pick<WakeLock, 'request'>;
   /** A chunk could not be kept: the take goes on, but would not survive the tab. */
   onStorageError?: (error: unknown) => void;
+  /** Every change of state, including the browser stopping by itself (then call `stop()`). */
+  onStateChange?: (state: RecorderState) => void;
 }
+
+/** How long `stop()` waits for the store to clear a take the sink already has. */
+const CLEANUP_WAIT_MS = 2000;
 
 export type RecorderState = 'idle' | 'starting' | 'recording' | 'paused' | 'stopped';
 
@@ -150,6 +171,7 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
     locks = globalThis.navigator?.locks,
     wakeLock = globalThis.navigator?.wakeLock,
     onStorageError = (error) => console.warn('Recording chunk not kept:', error),
+    onStateChange,
   } = options;
 
   const takeId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -165,8 +187,31 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
   let sentinel: WakeLockSentinel | undefined;
   let stopping: Promise<ImportedAudio<Ref>> | undefined;
 
-  const keep = (work: () => Promise<void>) => {
-    written = written.then(work).catch(onStorageError);
+  const setState = (next: RecorderState) => {
+    if (next === state) return;
+    state = next;
+    onStateChange?.(next);
+  };
+  const report = (error: unknown) => {
+    try {
+      onStorageError(error);
+    } catch {
+      // the caller's handler never costs the take
+    }
+  };
+  // Writes what the store does not have yet, in order: a failed write is retried with the
+  // next chunk, so what is kept never has a hole.
+  let begun = false;
+  let keptCount = 0;
+  const flush = async () => {
+    if (!begun) {
+      await chunks.begin(take!);
+      begun = true;
+    }
+    for (; keptCount < parts.length; keptCount++) await chunks.append(takeId, keptCount, parts[keptCount]!);
+  };
+  const keep = () => {
+    written = written.then(flush).catch(report);
   };
   const awake = () => {
     if (state !== 'recording' && state !== 'paused') return;
@@ -185,7 +230,7 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
   async function start(): Promise<void> {
     if (state !== 'idle') throw new Error(`This recorder is ${state}: make a new one for another take.`);
     if (!media || !Recorder) throw new Error('This browser cannot record sound. Use a recent browser over https or localhost.');
-    state = 'starting';
+    setState('starting');
     let stream: MediaStream | undefined;
     const free = () => stream?.getTracks().forEach((t) => t.stop());
     try {
@@ -194,36 +239,40 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
       const preferred = mimeTypes.find((m) => Recorder.isTypeSupported?.(m));
       recorder = new Recorder(stream, preferred ? { mimeType: preferred } : undefined);
       release = await hold(locks, takeId);
+      if (cancelled) {
+        free();
+        return release();
+      }
       take = { takeId, id, field, mimeType: recorder.mimeType || preferred || '', startedAt: new Date().toISOString() };
-      const begun = take;
-      keep(() => chunks.begin(begun));
+      const current = take;
       recorder.ondataavailable = ({ data }) => {
         if (!data.size || cancelled) return;
-        const seq = parts.push(data) - 1;
+        parts.push(data);
         // A recorder may only name its type once it has data.
-        if (!begun.mimeType && data.type) {
-          begun.mimeType = data.type;
-          keep(() => chunks.begin(begun));
+        if (!current.mimeType && data.type) {
+          current.mimeType = data.type;
+          begun = false;
         }
-        keep(() => chunks.append(takeId, seq, data));
+        keep();
       };
       // Also reached when the browser stops by itself (microphone unplugged, a phone call).
       ended = new Promise((resolve) => {
         recorder!.onstop = () => {
-          state = 'stopped';
           letSleep();
           free();
           resolve();
+          setState('stopped');
         };
       });
       recorder.start(timesliceMs);
-      state = 'recording';
+      setState('recording');
       globalThis.document?.addEventListener('visibilitychange', awake);
       awake();
     } catch (error) {
       free();
       release();
-      state = 'idle';
+      take = undefined;
+      setState('idle');
       throw error;
     }
   }
@@ -231,10 +280,10 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
   async function finish(): Promise<ImportedAudio<Ref>> {
     if (recorder!.state !== 'inactive') recorder!.stop();
     await ended;
-    await written;
+    // The take is whole in memory: a slow or hung store never holds it back.
     const done = await send(parts, take!, sink);
-    await chunks.remove(takeId).catch(onStorageError);
-    release();
+    const cleared = written.then(() => chunks.remove(takeId)).catch(report).finally(() => release());
+    await Promise.race([cleared, new Promise((resolve) => setTimeout(resolve, CLEANUP_WAIT_MS))]);
     return done;
   }
 
@@ -244,12 +293,12 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
     pause() {
       if (state !== 'recording') return;
       recorder!.pause();
-      state = 'paused';
+      setState('paused');
     },
     resume() {
       if (state !== 'paused') return;
       recorder!.resume();
-      state = 'recording';
+      setState('recording');
     },
     stop() {
       if (!take || cancelled) return Promise.reject(new Error('Nothing is being recorded.'));
@@ -259,13 +308,18 @@ export function createRecorder<Ref>(options: RecorderOptions<Ref>): AudioRecorde
       }));
     },
     async cancel() {
+      // Once stopping, the take is on its way: wait, and delete nothing.
+      if (stopping) return void (await stopping.catch(() => release()));
       cancelled = true;
       if (recorder && recorder.state !== 'inactive') recorder.stop();
       await ended;
-      state = 'stopped';
-      await written;
-      if (take) await chunks.remove(takeId);
-      release();
+      setState('stopped');
+      try {
+        await written;
+        if (begun) await chunks.remove(takeId);
+      } finally {
+        release();
+      }
     },
   };
 }
@@ -287,16 +341,29 @@ export async function listRecoverable({
 }
 
 /**
- * Sends a take left behind to the sink, then clears it. Only the unbroken run from the first
- * chunk is used: a container cannot be read past a hole, or without its first chunk.
+ * Sends a take left behind to the sink, then clears it. It writes where the take was going
+ * (`id`, `field`), over whatever a later take put there. Only the unbroken run from the first
+ * chunk is sent, since a container cannot be read past a hole; with a hole, the chunks are kept.
  */
 export async function recoverRecording<Ref>(
   take: Take,
-  { sink, chunks = createIndexedDbChunkStore() }: { sink: AudioSink<Ref>; chunks?: ChunkStore },
+  {
+    sink,
+    chunks = createIndexedDbChunkStore(),
+    locks = globalThis.navigator?.locks,
+  }: { sink: AudioSink<Ref>; chunks?: ChunkStore; locks?: Locks },
 ): Promise<ImportedAudio<Ref>> {
+  if (!locks) return recover(take, sink, chunks);
+  return locks.request(lockName(take.takeId), { ifAvailable: true }, (lock) => {
+    if (!lock) throw new Error('This take is still being recorded or recovered.');
+    return recover(take, sink, chunks);
+  }) as unknown as Promise<ImportedAudio<Ref>>;
+}
+
+async function recover<Ref>(take: Take, sink: AudioSink<Ref>, chunks: ChunkStore): Promise<ImportedAudio<Ref>> {
   const kept = await chunks.read(take.takeId);
   const hole = kept.findIndex((c, i) => c.seq !== i);
   const done = await send(kept.slice(0, hole < 0 ? kept.length : hole).map((c) => c.chunk), take, sink);
-  await chunks.remove(take.takeId);
+  if (hole < 0) await chunks.remove(take.takeId);
   return done;
 }
